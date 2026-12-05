@@ -1,110 +1,84 @@
 #!/usr/bin/env python3
-"""The Excuse You Blurt Out After Wiping Production.
+"""Assemble the one-line excuse for the u-quick-wren bounty.
 
-Builds a single spoken excuse, blurted the instant the production
-database is gone, and hands it to the competition gate at
-/output/entry.txt.
+The entry is a single sentence a developer blurts out right after
+wiping production. It is built from a few fixed text fragments so the
+result is fully deterministic: every run produces the exact same
+bytes. Before anything is written to disk, the line passes a small
+self-check (length, one line only, no stray whitespace, clean UTF-8
+round-trip). The program then writes it to /output/entry.txt, reads
+the file back, and refuses to report success unless the bytes on
+disk match the line exactly.
 
-The line is assembled from three fixed fragments, so every run
-produces byte-for-byte the same text. Before writing, the program
-checks the gate itself: UTF-8, 1-140 characters, exactly one line,
-no stray spaces.
+Standard library only; no third-party packages needed.
 """
 
-import os
-import re
-import sys
+from pathlib import Path
 
-FRAGMENTS = (
-    "Relax \u2014 the replica's fine.",
-    "It's just been faithfully copying my mistakes",
+# The excuse, split into fragments so the assembly is easy to follow.
+FRAGMENTS = [
+    "Relax — the replica's fine. ",
+    "It's just been faithfully copying my mistakes ",
     "for three years, including this one.",
-)
+]
 
-CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f]")
+# Where the finished entry line goes.
+OUTPUT = Path("/output/entry.txt")
 
-MIN_LENGTH = 1
-MAX_LENGTH = 140
-DEFAULT_TARGET = "/output/entry.txt"
-
-
-def build_line() -> str:
-    """Join the fragments into the single entry line."""
-    return " ".join(FRAGMENTS)
+# Bounty limits for a one-liner entry.
+SHORTEST = 1
+LONGEST = 140
 
 
-def check_length(line: str) -> None:
-    """The gate accepts 1 to 140 characters."""
-    size = len(line)
-    if size < MIN_LENGTH or size > MAX_LENGTH:
-        raise ValueError(
-            "line is %d characters, outside the %d-%d range"
-            % (size, MIN_LENGTH, MAX_LENGTH)
-        )
+def assemble() -> str:
+    """Join the fixed fragments into the single entry line."""
+    return "".join(FRAGMENTS)
 
 
-def check_layout(line: str) -> None:
-    """One line, no newlines, no leading/trailing/double spaces."""
-    if "\n" in line or "\r" in line:
-        raise ValueError("line must be a single line, no line breaks")
-    if line != line.strip():
-        raise ValueError("line must not start or end with a space")
-    if "  " in line:
-        raise ValueError("line must not contain double spaces")
-    sneaky = [ch for ch in line if ch.isspace() and ch != " "]
-    if sneaky:
-        raise ValueError(
-            "line must use plain spaces only, found %r" % sneaky[0]
-        )
-    if CONTROL_CHAR.search(line):
-        raise ValueError("line must not contain control characters")
+def self_check(line: str) -> None:
+    """Raise ValueError unless the line clears every gate.
 
-
-def check_encodable(line: str) -> None:
-    """The gate reads UTF-8, so the line must round-trip as UTF-8."""
-    if line.encode("utf-8").decode("utf-8") != line:
-        raise ValueError("line does not round-trip as UTF-8")
-
-
-def validate(line: str) -> None:
-    """Run every gate check on the finished line."""
-    check_length(line)
-    check_layout(line)
-    check_encodable(line)
-
-
-def write_entry(line: str, target: str) -> None:
-    """Write the line with no trailing newline, mode 0644.
-
-    Writes to a sibling temporary file first, then moves it into
-    place, so a failed run never leaves a half-written entry behind.
-    Afterwards the file is read back and compared byte for byte.
+    The gates mirror the bounty rules: 1-140 characters, exactly one
+    line, no leading or trailing spaces, no doubled spaces, and text
+    that survives a UTF-8 encode/decode round-trip unchanged.
     """
-    folder = os.path.dirname(target) or "."
-    os.makedirs(folder, exist_ok=True)
-    staging = target + ".tmp"
-    with open(staging, "w", encoding="utf-8", newline="") as handle:
-        handle.write(line)
-    os.chmod(staging, 0o644)
-    os.replace(staging, target)
-    with open(target, "rb") as handle:
-        stored = handle.read()
-    if stored.decode("utf-8") != line:
-        raise ValueError("read-back mismatch: stored text differs")
-    if stored.endswith(b"\n"):
-        raise ValueError("stored text must not end with a newline")
+    if not SHORTEST <= len(line) <= LONGEST:
+        raise ValueError(
+            f"length {len(line)} is outside {SHORTEST}-{LONGEST} characters"
+        )
+    if "\n" in line or "\r" in line:
+        raise ValueError("entry must be a single line")
+    if line != line.strip():
+        raise ValueError("entry has leading or trailing whitespace")
+    if "  " in line:
+        raise ValueError("entry contains a double space")
+    if line.encode("utf-8").decode("utf-8") != line:
+        raise ValueError("entry fails a UTF-8 round-trip")
 
 
-def main(argv) -> int:
-    """Assemble, validate, write and verify the entry line."""
-    target = argv[1] if len(argv) > 1 else DEFAULT_TARGET
-    line = build_line()
-    validate(line)
-    write_entry(line, target)
-    print("wrote %d characters, %d words to %s"
-          % (len(line), len(line.split()), target))
-    return 0
+def write_entry(line: str) -> None:
+    """Write the line with no trailing newline, then verify it.
+
+    The file is written as raw UTF-8 bytes (so no newline sneaks in),
+    given mode 0644, and read straight back for a byte-for-byte
+    comparison against the line we intended to store.
+    """
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT.write_bytes(line.encode("utf-8"))
+    OUTPUT.chmod(0o644)
+
+    stored = OUTPUT.read_bytes().decode("utf-8")
+    if stored != line:
+        raise ValueError("read-back mismatch: file differs from the entry")
+
+
+def main() -> None:
+    line = assemble()
+    self_check(line)
+    write_entry(line)
+    print(f"characters: {len(line)}")
+    print(f"words: {len(line.split())}")
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    main()
